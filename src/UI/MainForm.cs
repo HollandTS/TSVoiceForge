@@ -13,6 +13,7 @@ public partial class MainForm : Form
     ComboBox cbIn = null!, cbOut = null!;
     Label lblGame = null!;
     TrackBar tbGain = null!;
+    Label lblGain = null!;
     // unit browser
     TextBox txtSearch = null!;
     ComboBox cbFilter = null!;
@@ -31,7 +32,7 @@ public partial class MainForm : Form
     CheckBox chkFx = null!, chkCountdown = null!, chkAutoStop = null!, chkAutoTrim = null!, chkAutoDenoise = null!, chkAdvance = null!;
     Label lblSlot = null!, lblHint = null!, lblStatus = null!;
     ComboBox cbTakes = null!;
-    CheckBox chkMatch = null!, chkClick = null!;
+    CheckBox chkMatch = null!, chkClick = null!, chkAi = null!;
     ComboBox cbMaxLen = null!;
     NumericUpDown nudSilence = null!;
     RadioButton rbDblOrig = null!, rbDblMine = null!;
@@ -80,18 +81,22 @@ public partial class MainForm : Form
         var sess = Theme.Btn("🗂 Session ▾", null, 0, "Save the whole session (all units' lines, effects and recordings) to one file, or load one - e.g. to continue on another PC or share with a friend.", _tt);
         sess.Click += (s, e) => ShowSessionMenu(sess);
         top.Controls.Add(sess);
+        top.Controls.Add(Theme.Btn("⇄ Copy from other mod", (s, e) => OpenCopyFromMod(), 0, "Copy a unit's voices from another mod or game (or between units of this mod): pick the unit there, pick your unit here, one click.", _tt));
         lblGame = Theme.Lbl("No game loaded", true, Theme.Gold);
         lblGame.MinimumSize = new Size(250, 0);
         top.Controls.Add(lblGame);
         top.Controls.Add(Theme.Lbl("🎤 In:"));
-        cbIn = new ComboBox { Width = 230, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(2, 6, 2, 2) };
+        cbIn = new ComboBox { Width = 190, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(2, 6, 2, 2) };
         top.Controls.Add(cbIn);
         top.Controls.Add(Theme.Lbl("Gain:"));
         tbGain = new TrackBar { Minimum = 10, Maximum = 400, Value = 100, TickStyle = TickStyle.None, Width = 110, Height = 26, AutoSize = false, Margin = new Padding(0, 6, 0, 0) };
-        _tt.SetToolTip(tbGain, "Input gain (software). Keep peaks out of the red; aim for around -6 dB.");
+        _tt.SetToolTip(tbGain, "Input gain (software). Keep peaks out of the red; aim for around -6 dB. Double-click to reset to 100%.");
         top.Controls.Add(tbGain);
+        lblGain = new Label { AutoSize = false, Width = 92, Height = 20, ForeColor = Theme.Text, Margin = new Padding(0, 9, 4, 0), Text = "100%" };
+        _tt.SetToolTip(lblGain, "Input gain. Double-click the slider to reset to 100%.");
+        top.Controls.Add(lblGain);
         top.Controls.Add(Theme.Lbl("🔊 Out:"));
-        cbOut = new ComboBox { Width = 230, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(2, 6, 2, 2) };
+        cbOut = new ComboBox { Width = 190, DropDownStyle = ComboBoxStyle.DropDownList, Margin = new Padding(2, 6, 2, 2) };
         top.Controls.Add(cbOut);
         top.Controls.Add(Theme.Btn("❓ Help", (s, e) => ShowHelp()));
 
@@ -148,6 +153,9 @@ public partial class MainForm : Form
         var hb = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
         hb.Controls.Add(Theme.Btn("✨ Make own voice set", (s, e) => MakeUnique(), 0,
             "Give every line of this unit a NEW sound name, so your recordings don't replace sounds other units share (e.g. 15-I000 is used by many infantry).", _tt));
+        var voicesBtn = Theme.Btn("🧬 Voices ▾", null, 0, "Use the game's original sounds as recordings, clone them as a new voice set, or copy all voices to another unit.", _tt);
+        voicesBtn.Click += (s, e) => ShowVoicesMenu(voicesBtn);
+        hb.Controls.Add(voicesBtn);
         hb.Controls.Add(Theme.Btn("↺ Reset from rules", (s, e) => ResetSetFromRules(), 0, "Throw away the line list for this unit and rebuild it from the rules INI (your recordings stay on disk).", _tt));
         head.Controls.Add(hb, 2, 1);
 
@@ -157,6 +165,7 @@ public partial class MainForm : Form
         linesBar.Controls.Add(Theme.Btn("✎ Rename", (s, e) => RenameLine(), 0, "Change the sound name of the selected line.", _tt));
         linesBar.Controls.Add(Theme.Btn("💬 Edit text", (s, e) => EditScript(), 0, "Change the 'Say something like...' text of the selected line (your script / direction). F2", _tt));
         linesBar.Controls.Add(Theme.Btn("▶ Original  (G)", (s, e) => PlayOriginal(), 0, "Hear the sound the game plays now for this line (great as a reference).", _tt));
+        linesBar.Controls.Add(Theme.Btn("🎞 Use original", (s, e) => UseOriginalForLine(), 0, "Put the game's original sound in as this line's recording, so you can edit it or put effects over it. (More options: 🧬 Voices ▾)", _tt));
         linesBar.Controls.Add(Theme.Btn("▶ Mine", (s, e) => PlayMine(), 0, "Hear your recording with the unit's effects, as it will sound in game.", _tt));
         linesBar.Controls.Add(Theme.Btn("▶▶ Play all mine", (s, e) => PlayAllMine(), 0, "Audition all recorded lines of this unit one after another.", _tt));
 
@@ -185,6 +194,7 @@ public partial class MainForm : Form
         btnRec = Theme.Btn("●  REC", (s, e) => ToggleRecord(), 96, "Record / stop (R). Records over the selected line - previous takes are kept in the Takes list.", _tt);
         btnRec.BackColor = Color.FromArgb(120, 30, 28); btnRec.Font = Theme.UiBold; btnRec.Height = 32;
         row1.Controls.Add(btnRec);
+        row1.Controls.Add(Theme.Btn("🔁 Retake", (s, e) => Retake(), 0, "Record the last recorded line again (E) - also after 'Next line after take' already jumped on. The old take stays in the Takes list.", _tt));
         btnPlay = Theme.Btn("▶ Play", (s, e) => TogglePlay(), 80, "Play / stop (Space). Plays the selection if there is one. With 'Hear FX' on, you hear the processed voice.", _tt);
         btnPlay.Height = 32;
         row1.Controls.Add(btnPlay);
@@ -194,6 +204,9 @@ public partial class MainForm : Form
         chkFx = new CheckBox { Text = "🎛 Hear FX", AutoSize = true, Checked = true, Margin = new Padding(10, 8, 4, 0), Font = Theme.UiBold };
         _tt.SetToolTip(chkFx, "A/B switch (A key): hear the voice with the unit's effect chain, or the clean recording. The processed result is drawn in orange behind the waveform.");
         row1.Controls.Add(chkFx);
+        chkAi = new CheckBox { Text = "🎭 AI voice", AutoSize = true, Margin = new Padding(6, 8, 4, 0) };
+        _tt.SetToolTip(chkAi, "Turns your voice into a completely different voice with AI (RVC), using the free VCClient app on this PC.\nAdds the 'AI voice' effect at the START of the chain - pick the voice on the Voice FX tab.");
+        row1.Controls.Add(chkAi);
         chkMatch = new CheckBox { Text = "🪞 Similar to original", AutoSize = true, Margin = new Padding(6, 8, 4, 0) };
         _tt.SetToolTip(chkMatch, "Reshapes each line to resemble the game's original sound for that line: tone/EQ, radio band, compression and loudness (pitch and length optional).\nAdds the 'Similar to original' effect at the end of the chain - fine-tune it on the Voice FX tab.");
         row1.Controls.Add(chkMatch);
@@ -269,6 +282,18 @@ public partial class MainForm : Form
                 using var bmp = new Bitmap(Width, Height);
                 DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height));
                 bmp.Save(Path.Combine(ShotDir!, $"main_tab{t}.png"));
+            }
+            if (_set != null)
+            {   // AI voice panel (temporary effect, never saved)
+                bool was = _loadingUi; _loadingUi = true;
+                var ai = new AiVoiceEffect { ModelId = "demo", ModelName = "Demo voice" };
+                _chain.Effects.Insert(0, ai);
+                _tabs.SelectedIndex = FxTabIndex();
+                FillChainList(0); ShowEffectParams();
+                for (int k = 0; k < 40; k++) { Application.DoEvents(); Thread.Sleep(50); }
+                using (var bmp = new Bitmap(Width, Height)) { DrawToBitmap(bmp, new Rectangle(0, 0, Width, Height)); bmp.Save(Path.Combine(ShotDir!, "main_ai.png")); }
+                _chain.Effects.Remove(ai); FillChainList(-1);
+                _loadingUi = was;
             }
             if (_clip.Length > 0)
             {
@@ -359,7 +384,7 @@ public partial class MainForm : Form
         lblPresetDesc = new Label { Width = 285, Height = 36, ForeColor = Theme.Dim };
         left.Controls.Add(lblPresetDesc);
         var pb = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = new Padding(0) };
-        pb.Controls.Add(Theme.Btn("Apply preset", (s, e) => ApplyPreset(), 0, "Replace the unit's effect chain with this preset.", _tt));
+        pb.Controls.Add(Theme.Btn("↺ Re-apply", (s, e) => ApplyPreset(), 0, "Picking a preset applies it at once. This puts the preset back, throwing away your tweaks (Ctrl+Z undoes).", _tt));
         pb.Controls.Add(Theme.Btn("💾 Save as preset...", (s, e) => SaveCustomPreset(), 0, "Store your tweaked chain as a preset for other units.", _tt));
         left.Controls.Add(pb);
         left.Controls.Add(new Label { Width = 285, Height = 70, ForeColor = Theme.Dim, Text = "The chain applies to every line of this unit, so all its voices sound like the same character. Toggle 'Hear FX' (A) to compare with the clean take." });

@@ -16,6 +16,8 @@ public class VoiceSlot
     public double VolumeDb { get; set; }
     /// <summary>User's own 'Say something like...' text (null = category example).</summary>
     public string? Script { get; set; }
+    /// <summary>AI voice that was applied to this line's recording (null = your own voice).</summary>
+    public string? AiVoice { get; set; }
 }
 
 /// <summary>Everything the user set up for one unit: its voice lines, prefix and effect chain.</summary>
@@ -26,6 +28,8 @@ public class UnitVoiceSet
     public string Preset { get; set; } = "Field radio (C&C infantry)";
     public string ChainJson { get; set; } = "";
     public List<VoiceSlot> Slots { get; set; } = new();
+    /// <summary>AI voice applied to this unit's recordings (name shown to the user), or null.</summary>
+    public string? AiModelName { get; set; }
 }
 
 /// <summary>Per-mod working folder: Documents\TS Voice Forge\&lt;mod&gt;\&lt;unit&gt;\.</summary>
@@ -36,7 +40,8 @@ public class Workspace
 
     public Workspace(string modName)
     {
-        Root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "TS Voice Forge", Sanitize(modName));
+        var baseDir = Environment.GetEnvironmentVariable("TSVF_WORKSPACE");   // test override
+        Root = Path.Combine(string.IsNullOrEmpty(baseDir) ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "TS Voice Forge") : baseDir, Sanitize(modName));
         Directory.CreateDirectory(Root);
     }
 

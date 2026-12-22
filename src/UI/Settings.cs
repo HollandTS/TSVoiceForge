@@ -26,6 +26,11 @@ public class AppSettings
     public double MaxRecordSec { get; set; } = 0;        // 0 = auto (3x the original, at least 3 s)
     public double AutoStopSilence { get; set; } = 1.2;   // seconds of silence before auto-stop
     public bool DoubleClickPlaysMine { get; set; }
+    public string VcUrl { get; set; } = "http://127.0.0.1:18888";   // VCClient server (AI voice)
+    public string VcToken { get; set; } = "";
+    public string VcExePath { get; set; } = "";
+    public string VcModelId { get; set; } = "";
+    public string VcModelName { get; set; } = "";
 
     static string FilePath => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "TSVoiceForge", "settings.json");
 
@@ -36,8 +41,12 @@ public class AppSettings
         return new();
     }
 
+    /// <summary>Test runs never write the user's settings.</summary>
+    public static bool ReadOnly;
+
     public void Save()
     {
+        if (ReadOnly) return;
         try
         {
             Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);

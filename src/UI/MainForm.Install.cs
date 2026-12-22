@@ -76,6 +76,7 @@ public partial class MainForm
         bool normalize = chkNormalize.Checked;
         int rate = OutputRate;
         var chains = recorded.ToDictionary(s => s, s => ChainFor(s));
+        if (!CheckAiBeforeSave(recorded, chains)) return;
         lblStatus.Text = $"Rendering {recorded.Count} line(s)...";
         Cursor = Cursors.WaitCursor;
         var report = new List<string>();
@@ -96,7 +97,12 @@ public partial class MainForm
             else WriteRa2(rendered, mode, target, rate, report);
 
             if (chkIni.Checked && mode != 0) UpdateInis(onlyCurrent ? recorded : set.Slots, report);
-            else if (chkIni.Checked && mode == 0) report.Add("INIs not changed in 'export only' mode - see ❓ Help for the manual INI steps.");
+            else if (mode == 0)
+            {
+                var iniPath = Path.Combine(target, $"{unit.Id}_voices.ini");
+                File.WriteAllText(iniPath, BuildIniSnippet(game, unit, set, ws, onlyCurrent ? recorded : set.Slots));
+                report.Add($"Wrote the INI lines to {iniPath} - copy them into your rules and sound INI (nothing in the game was changed).");
+            }
 
             var now = DateTime.Now;
             if (mode != 0) foreach (var s in recorded) s.InstalledAt = now;
@@ -228,6 +234,96 @@ public partial class MainForm
         if (backed.Count > 0) report.Add($"INI backups: {string.Join(", ", backed.Select(Path.GetFileName))} (.bak_date)");
     }
 
+    /// <summary>
+    /// The INI lines 'Update the INIs' would write, as text for the export folder (nothing in the game is changed).
+    /// </summary>
+    static string BuildIniSnippet(GameMod game, UnitInfo unit, UnitVoiceSet set, Workspace ws, IEnumerable<VoiceSlot> slotsToSave)
+    {
+        var rules = new List<string>();
+        var newSounds = new List<(string name, bool scream)>();
+        var ra2Entries = new List<(string entry, List<string> files, bool scream)>();
+        var skipped = new List<string>();
+        foreach (var key in slotsToSave.Select(s => s.Category).Distinct())
+        {
+            var names = new List<string>();
+            foreach (var s in set.Slots.Where(s => s.Category == key))
+            {
+                bool usable = ws.HasTake(unit.Id, s.Name) || (!s.IsNew && game.SoundExistsInGame(s.Name));
+                if (usable) names.Add(s.Name); else skipped.Add(s.Name);
+            }
+            if (names.Count == 0) continue;
+            bool scream = game.Categories.FirstOrDefault(c => c.Key == key)?.Scream ?? false;
+            if (!game.IsRA2)
+            {
+                rules.Add($"{key}={string.Join(",", names)}");
+                foreach (var n in names) if (!game.KnownSounds.Contains(n) && !newSounds.Any(x => x.name.Equals(n, StringComparison.OrdinalIgnoreCase))) newSounds.Add((n, scream));
+            }
+            else
+            {
+                unit.Keys.TryGetValue(key, out var entry);
+                bool shared = string.IsNullOrEmpty(entry) || entry.Equals("none", StringComparison.OrdinalIgnoreCase) ||
+                              game.Units.Any(u => u != unit && u.Keys.TryGetValue(key, out var e2) && e2.Equals(entry, StringComparison.OrdinalIgnoreCase));
+                string newEntry = shared ? $"{unit.Id}{key.Replace("Voice", "")}" : entry!;
+                rules.Add($"{key}={newEntry}");
+                ra2Entries.Add((newEntry, names, scream));
+            }
+        }
+
+        // next free [SoundList] number
+        int next = 0;
+        if (game.SoundIni != null && game.SoundIni.Ini.Parse().TryGetValue("SoundList", out var list))
+            foreach (var k in list.Keys) if (int.TryParse(k, out var n) && n < 999 && n >= next) next = n + 1;
+
+        var sb = new System.Text.StringBuilder();
+        string rulesName = game.RulesFiles.LastOrDefault(f => f.Ini.HasSection(unit.Id))?.Name ?? (game.IsRA2 ? "rulesmd.ini" : "rules.ini");
+        string soundName = game.SoundIni?.Name ?? (game.IsRA2 ? "soundmd.ini" : "sound.ini");
+        sb.AppendLine($"; TS Voice Forge - voice INI lines for {unit.Name} ({unit.Id}), {DateTime.Now:yyyy-MM-dd HH:mm}");
+        sb.AppendLine($"; Game: {game.KindLabel} ({game.ModName})");
+        sb.AppendLine(";");
+        sb.AppendLine($"; 1) In {rulesName}: put these keys into the existing [{unit.Id}] section (replace the old values).");
+        sb.AppendLine($"[{unit.Id}]");
+        foreach (var r in rules) sb.AppendLine(r);
+        sb.AppendLine();
+        if (!game.IsRA2)
+        {
+            if (newSounds.Count > 0)
+            {
+                sb.AppendLine($"; 2) In {soundName}: add the new sounds to the end of [SoundList] (the numbers continue your list;");
+                sb.AppendLine(";    change them if your mod already uses them), and add a section for each sound.");
+                sb.AppendLine("[SoundList]");
+                foreach (var (n, _) in newSounds) sb.AppendLine($"{next++:000}={n}");
+                sb.AppendLine();
+                foreach (var (n, scream) in newSounds) { sb.AppendLine($"[{n}]"); sb.AppendLine($"Priority={(scream ? 50 : 100)}"); sb.AppendLine(); }
+            }
+            else sb.AppendLine($"; 2) {soundName}: nothing to add - every sound name already exists in the game.");
+            sb.AppendLine("; 3) Put the .aud files of this folder into a MIX the game loads (e.g. ecache99.mix) or loose in the game folder.");
+        }
+        else
+        {
+            sb.AppendLine($"; 2) In {soundName}: add new entries to the end of [SoundList] and add/replace these sections.");
+            var fresh = ra2Entries.Where(e => !(game.SoundIni?.Ini.HasSection(e.entry) ?? false)).ToList();
+            if (fresh.Count > 0)
+            {
+                sb.AppendLine("[SoundList]");
+                foreach (var e in fresh) sb.AppendLine($"{next++}={e.entry}");
+                sb.AppendLine();
+            }
+            foreach (var (entry, files, scream) in ra2Entries)
+            {
+                sb.AppendLine($"[{entry}]");
+                sb.AppendLine($"Sounds={string.Join(" ", files)}");
+                sb.AppendLine("Control=random");
+                sb.AppendLine($"Priority={(scream ? "low" : "normal")}");
+                sb.AppendLine("Type=screen");
+                sb.AppendLine("Limit=1");
+                sb.AppendLine();
+            }
+            sb.AppendLine("; 3) Add the WAV files of this folder to your audio.bag/.idx (or audiomd) with a bag tool.");
+        }
+        if (skipped.Count > 0) sb.AppendLine($"; Left out (no recording yet): {string.Join(", ", skipped.Distinct())}");
+        return sb.ToString();
+    }
+
     // ------------------------------------------------------------ help
 
     void ShowHelp()
@@ -295,6 +391,48 @@ public partial class MainForm
    '📻 Radio click' adds a press-to-talk click before and/or after every line: soft tick,
    squelch, double click, digital chirp or 'Copy from original'; loudness, tone, length
    and gap are on the Voice FX tab.
+   '🎭 AI voice' turns your voice into a completely different voice (AI voice conversion,
+   RVC) with the free VCClient app (github.com/w-okada/voice-changer, Releases):
+     1. Download VCClient for Windows and unzip it anywhere.
+     2. Tick '🎭 AI voice' - the Voice FX tab opens with the AI voice panel.
+     3. Press '▶ Start VCClient' there (NOT VCClient's own exe: started on its own, VCClient
+        locks other programs out). First time: pick vcclient-app.exe in the unzipped folder.
+        The VCClient window opens; the panel turns green ('Connected').
+     4. Get a voice in the VCClient window (Get samples, or Upload model = RVC v2 .pth),
+        press 🔄 in the panel and choose the voice.
+     5. Space plays the line in the new voice (about 1-2 s per line, then it is cached).
+     6. Happy? Press '✨ Apply to all lines': the recordings themselves become the AI
+        voice. From then on playing and saving need no VCClient. '↩ My own voice' puts
+        your own recordings back (they are kept). A new take of a line is your own voice
+        again - press '✨ Apply to this line' for it.
+   VCClient is left idle after converting: it never listens to your microphone.
+   Pitch shift: 0 if you and the voice are the same gender, about +12 for a female voice
+   from a male speaker, -12 the other way. Runs first in the chain, so radio, clicks and
+   'Similar to original' still apply. Respect each voice model's terms of use.
+
+USING THE GAME'S OWN VOICES:
+   '🎞 Use original' (under the line list) puts the game's original sound in as the
+   recording of the selected line - edit it or put effects over it like a recording.
+   '🧬 Voices ▾' (unit header) does it for all lines, and has:
+   - 'Clone the original voices as a new voice set': every line gets the original sound
+     as recording AND a new sound name, so the unit gets its own voice; then pick any
+     preset - it goes over ALL lines (e.g. an AI voice, a cyborg version of an infantry).
+   - 'Copy all voices of this unit to another unit': the other unit gets the same lines
+     (your recordings, or the originals) under its own new names, so you can give it a
+     different preset and it sounds different.
+   '⇄ Copy from other mod' (top bar): your mod on the left, any other mod or game on the
+   right (Browse / Recent). Pick a unit on both sides, '▶ Hear its voices' to check, then
+   the big 'Copy X → Y' button. The copied lines start without effects (untick to keep
+   the unit's own FX chain). Old recordings of the target are kept in its Takes folder.
+   Presets apply as soon as you pick them ('↺ Re-apply' puts back the preset after your
+   tweaks); 'AI Voice (VCClient)' is a preset with only the AI voice.
+   'Only export ... to a folder' also writes <UNIT>_voices.ini with the rules and sound
+   INI lines to paste into your mod yourself.
+
+RETAKE: '🔁 Retake' (or E) records the last recorded line again - also when 'Next line
+   after take' already jumped to the next line. The old take stays in the Takes list.
+   Quiet takes are levelled automatically after recording, and every play button plays
+   the line at the loudness it will have in the game.
 
 SESSIONS: '🗂 Session ▾' (top bar) saves everything of this game/mod - every unit's lines,
    texts, effects and recordings (optionally all old raw takes) - into one .tvfsession file,

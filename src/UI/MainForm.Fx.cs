@@ -19,14 +19,18 @@ public partial class MainForm
         set => _s.CustomPresetsJson = JsonSerializer.Serialize(value);
     }
 
+    bool _presetSync;   // true while the preset box is set from code (no auto-apply)
+
     void RefreshPresetList()
     {
+        _presetSync = true;
         var keep = cbPreset.Text;
         cbPreset.Items.Clear();
         foreach (var n in EffectChain.PresetNames) cbPreset.Items.Add(n);
         foreach (var n in CustomPresets.Keys) cbPreset.Items.Add(CustomMark + n);
         int i = cbPreset.Items.IndexOf(keep);
         cbPreset.SelectedIndex = i >= 0 ? i : Math.Min(2, cbPreset.Items.Count - 1);
+        _presetSync = false;
     }
 
     string PresetDescription(string name) =>
@@ -45,7 +49,9 @@ public partial class MainForm
         _chainSnapshot = _chain.ToJson();
         _undo.Clear(); _redo.Clear();
         int i = cbPreset.Items.IndexOf(_set.Preset);
+        _presetSync = true;
         if (i >= 0) cbPreset.SelectedIndex = i;
+        _presetSync = false;
         FillChainList();
     }
 
@@ -54,9 +60,13 @@ public partial class MainForm
         if (_set == null) { MessageBox.Show(this, "Pick a unit first - presets apply to all lines of a unit."); return; }
         _chain = ChainFromPreset(cbPreset.Text);
         _set.Preset = cbPreset.Text;
-        FillChainList();
+        var ai = _chain.Effects.OfType<AiVoiceEffect>().FirstOrDefault();
+        FillChainList(ai != null ? _chain.Effects.IndexOf(ai) : -1);
         ChainChanged($"Preset {cbPreset.Text}");
-        lblStatus.Text = $"Preset '{cbPreset.Text}' applied to {_unit?.Id}. Press Space to hear it.";
+        SyncFxToggles();
+        lblStatus.Text = ai != null && string.IsNullOrEmpty(ai.ModelId)
+            ? $"Preset '{cbPreset.Text}' applied - pick the AI voice in the panel on the right (VCClient must be started with ▶ Start VCClient)."
+            : $"Preset '{cbPreset.Text}' applied to {_unit?.Id}. Press Space to hear it (Ctrl+Z undoes).";
     }
 
     void SaveCustomPreset()
@@ -68,8 +78,10 @@ public partial class MainForm
         CustomPresets = all;
         _s.Save();
         RefreshPresetList();
-        cbPreset.SelectedItem = CustomMark + name.Trim();
         if (_set != null) _set.Preset = CustomMark + name.Trim();
+        _presetSync = true;
+        cbPreset.SelectedItem = CustomMark + name.Trim();
+        _presetSync = false;
     }
 
     void FillChainList(int select = -1)
@@ -143,6 +155,7 @@ public partial class MainForm
         }
         var fx = _chain.Effects[i];
         lblFxDesc.Text = $"{fx.Type}: {fx.Description}";
+        if (fx is AiVoiceEffect ai) pnlParams.Controls.Add(BuildAiPanel(ai));
         foreach (var p in fx.Params)
         {
             var box = new Panel { Width = 205, Height = 52, Margin = new Padding(3) };
@@ -197,17 +210,18 @@ public partial class MainForm
         _loadingUi = true;
         chkMatch.Checked = _chain.Effects.Any(e => e is MatchOriginalEffect && e.Enabled);
         chkClick.Checked = _chain.Effects.Any(e => e is RadioClickEffect && e.Enabled);
+        chkAi.Checked = _chain.Effects.Any(e => e is AiVoiceEffect && e.Enabled);
         _loadingUi = was;
     }
 
     /// <summary>Turns an effect of type T on (adding it at the end of the chain) or off, for the quick checkboxes.</summary>
-    T? ToggleEffect<T>(bool on, string label) where T : Effect, new()
+    T? ToggleEffect<T>(bool on, string label, bool first = false) where T : Effect, new()
     {
         if (_set == null) { SyncFxToggles(); MessageBox.Show(this, "Pick a unit first."); return null; }
         var m = _chain.Effects.OfType<T>().FirstOrDefault();
         if (on)
         {
-            if (m == null) { m = new T(); _chain.Effects.Add(m); }
+            if (m == null) { m = new T(); if (first) _chain.Effects.Insert(0, m); else _chain.Effects.Add(m); }
             m.Enabled = true;
         }
         else if (m != null) m.Enabled = false;
@@ -215,6 +229,24 @@ public partial class MainForm
         ChainChanged($"{label} {(on ? "on" : "off")}");
         if (on) chkFx.Checked = true;
         return m;
+    }
+
+    void ToggleAiVoice()
+    {
+        if (_loadingUi) return;
+        bool on = chkAi.Checked;
+        var m = ToggleEffect<AiVoiceEffect>(on, "AI voice", first: true);
+        if (m == null || !on) return;
+        _tabs.SelectedIndex = Math.Min(_tabs.TabCount - 1, FxTabIndex());
+        lblStatus.Text = string.IsNullOrEmpty(m.ModelId)
+            ? "AI voice on - now pick a voice in the AI voice panel (VCClient must be running)."
+            : $"AI voice on: {m.ModelName}.";
+    }
+
+    int FxTabIndex()
+    {
+        for (int i = 0; i < _tabs.TabCount; i++) if (_tabs.TabPages[i].Text.Contains("Voice FX")) return i;
+        return 0;
     }
 
     void ToggleRadioClick()

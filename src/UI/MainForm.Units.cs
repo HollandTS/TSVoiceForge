@@ -27,6 +27,9 @@ public partial class MainForm
         tbGain.Value = (int)Math.Clamp(_s.InputGain * 100, tbGain.Minimum, tbGain.Maximum);
         chkCountdown.Checked = _s.Countdown; chkAutoStop.Checked = _s.AutoStop; chkAutoTrim.Checked = _s.AutoTrim;
         chkAutoDenoise.Checked = _s.AutoDenoise; chkAdvance.Checked = _s.AutoAdvance;
+        AiVoiceEffect.ServerUrl = string.IsNullOrWhiteSpace(_s.VcUrl) ? "http://127.0.0.1:18888" : _s.VcUrl.Trim();
+        AiVoiceEffect.Token = _s.VcToken;
+        AiVoiceEffect.DefaultModelId = _s.VcModelId; AiVoiceEffect.DefaultModelName = _s.VcModelName;
         rbDblMine.Checked = _s.DoubleClickPlaysMine; rbDblOrig.Checked = !_s.DoubleClickPlaysMine;
         cbMaxLen.SelectedIndex = Math.Max(0, Array.IndexOf(new double[] { 0, 2, 3, 5, 8, 15, 30, 60 }, _s.MaxRecordSec));
         nudSilence.Value = (decimal)Math.Clamp(_s.AutoStopSilence, 0.3, 5);
@@ -83,15 +86,21 @@ public partial class MainForm
         rbDblMine.CheckedChanged += (s, e) => { if (!_loadingUi) { _s.DoubleClickPlaysMine = rbDblMine.Checked; _s.Save(); } };
         chkMatch.CheckedChanged += (s, e) => ToggleMatchOriginal();
         chkClick.CheckedChanged += (s, e) => ToggleRadioClick();
+        chkAi.CheckedChanged += (s, e) => ToggleAiVoice();
         tbVolume.Scroll += (s, e) => { if (!_loadingVolume) SetVolume(tbVolume.Value / 2.0, true); };
         tbVolume.MouseDoubleClick += (s, e) => SetVolume(0, true);
         wave.MarkersChanging += () => PushUndo("Move flag");
         cbMaxLen.SelectedIndexChanged += (s, e) => { if (!_loadingUi) { _s.MaxRecordSec = new double[] { 0, 2, 3, 5, 8, 15, 30, 60 }[Math.Max(0, cbMaxLen.SelectedIndex)]; } };
         nudSilence.ValueChanged += (s, e) => { if (!_loadingUi) _s.AutoStopSilence = (double)nudSilence.Value; };
         txtPrefix.Leave += (s, e) => { if (_set != null) { _set.Prefix = CleanPrefix(txtPrefix.Text); txtPrefix.Text = _set.Prefix; SaveSet(); } };
-        tbGain.ValueChanged += (s, e) => _rec.InputGain = tbGain.Value / 100f;
+        tbGain.ValueChanged += (s, e) => { _rec.InputGain = tbGain.Value / 100f; UpdateGainLabel(); };
+        tbGain.MouseDoubleClick += (s, e) => tbGain.Value = 100;
         chkFx.CheckedChanged += (s, e) => { wave.SetGhost(chkFx.Checked ? _processed : null); };
-        cbPreset.SelectedIndexChanged += (s, e) => lblPresetDesc.Text = PresetDescription(cbPreset.Text);
+        cbPreset.SelectedIndexChanged += (s, e) =>
+        {
+            lblPresetDesc.Text = PresetDescription(cbPreset.Text);
+            if (!_loadingUi && !_presetSync && _set != null && cbPreset.Text != _set.Preset) ApplyPreset();
+        };
         clbChain.SelectedIndexChanged += (s, e) => ShowEffectParams();
         clbChain.ItemCheck += (s, e) =>
         {
@@ -113,6 +122,7 @@ public partial class MainForm
         rbExport.CheckedChanged += (s, e) => UpdateInstallUi();
         _uiTimer.Tick += (s, e) => UiTick();
         _rec.InputGain = tbGain.Value / 100f;
+        UpdateGainLabel();
     }
 
     void ShowWelcome()
@@ -166,7 +176,7 @@ public partial class MainForm
             rbLoose.Enabled = !g.IsRA2;
             if (g.IsRA2 && rbLoose.Checked) rbMix.Checked = true;
             rbMix.Text = g.IsRA2 ? "Add into an audio.bag / audio.idx pair (pick the .idx)" : "Add into a MIX file (recommended - e.g. your ecache##.mix / expand##.mix)";
-            rbExport.Text = g.IsRA2 ? "Only export WAV files to a folder" : "Only export .aud files to a folder (install them yourself)";
+            rbExport.Text = g.IsRA2 ? "Only export WAV files + INI lines to a folder" : "Only export .aud files + INI lines to a folder (install them yourself)";
             FillMixChoices();
             if (string.IsNullOrWhiteSpace(txtExport.Text)) txtExport.Text = _ws.ExportDir;
             FillUnitList();
@@ -315,9 +325,12 @@ public partial class MainForm
         ["VoiceUndeploy"] = "UD", ["VoiceCrashing"] = "CR"
     };
 
-    string NextName(string category)
+    string NextName(string category) => NextName(category, _set!, null);
+
+    /// <summary>A free new sound name for a line of <paramref name="set"/> (also avoiding <paramref name="taken"/>).</summary>
+    string NextName(string category, UnitVoiceSet set, ISet<string>? taken)
     {
-        string prefix = CleanPrefix(_set!.Prefix);
+        string prefix = CleanPrefix(set.Prefix);
         int maxLen = _game!.IsRA2 ? 15 : 8;
         string code = CatCode.TryGetValue(category, out var c) ? c : "VX";
         for (int n = 1; n < 1000; n++)
@@ -327,10 +340,11 @@ public partial class MainForm
             if (p.Length + code.Length + num.Length > maxLen) p = p[..Math.Max(1, maxLen - code.Length - num.Length)];
             string name = p + code + num;
             if (_game.IsRA2) name = name.ToLowerInvariant();
-            bool taken = _set.Slots.Any(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+            bool used = set.Slots.Any(s => s.Name.Equals(name, StringComparison.OrdinalIgnoreCase))
+                         || (taken?.Contains(name) ?? false)
                          || _game.KnownSounds.Contains(name)
                          || (_game.IsRA2 ? false : _game.Files.Exists(name + ".aud"));
-            if (!taken) return name;
+            if (!used) return name;
         }
         return prefix + code + Guid.NewGuid().ToString("N")[..2];
     }
@@ -343,19 +357,37 @@ public partial class MainForm
         if (MessageBox.Show(this, $"Give {shared.Count} line(s) new sound names starting with '{_set.Prefix}'?\n\nThe game's original sounds stay untouched; when you save with 'Update the INIs' on, this unit's Voice keys will point to your new sounds.",
                 "Make own voice set", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
         SaveCurrentClip();
-        foreach (var s in shared)
-        {
-            string old = s.Name;
-            s.Name = NextName(s.Category);
-            s.ReplacesName ??= old;
-            s.IsNew = true;
-            var oldTake = _ws.TakePath(_unit.Id, old);
-            if (File.Exists(oldTake) && !File.Exists(_ws.TakePath(_unit.Id, s.Name))) File.Move(oldTake, _ws.TakePath(_unit.Id, s.Name));
-        }
+        MakeUniqueCore(shared);
         SaveSet();
         FillLines();
         if (_slot != null) SelectSlotInList(_slot);
         Log($"{_unit.Id}: {shared.Count} lines renamed to a new voice set ({_set.Prefix}...).");
+    }
+
+    void MakeUniqueCore(List<VoiceSlot> shared)
+    {
+        var taken = WorkspaceSoundNames(_unit!.Id);
+        var moved = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var s in shared)
+        {
+            string old = s.Name;
+            s.Name = NextName(s.Category, _set!, taken);
+            taken.Add(s.Name);
+            s.ReplacesName ??= old;
+            s.IsNew = true;
+            var oldTake = _ws!.TakePath(_unit.Id, old);
+            // copy, not move: the same game sound can be in two lines (e.g. Select and Feedback)
+            if (File.Exists(oldTake) && !File.Exists(_ws.TakePath(_unit.Id, s.Name))) { File.Copy(oldTake, _ws.TakePath(_unit.Id, s.Name)); moved.Add(old); }
+        }
+        foreach (var old in moved)
+            if (!_set!.Slots.Any(x => x.Name.Equals(old, StringComparison.OrdinalIgnoreCase))) try { File.Delete(_ws!.TakePath(_unit.Id, old)); } catch { }
+    }
+
+    void UpdateGainLabel()
+    {
+        double db = 20 * Math.Log10(tbGain.Value / 100.0);
+        lblGain.Text = $"{tbGain.Value}%  ({(db >= 0 ? "+" : "")}{db:0.#} dB)";
+        lblGain.ForeColor = tbGain.Value == 100 ? Theme.Text : Theme.Gold;
     }
 
     void FillLines()
@@ -424,7 +456,9 @@ public partial class MainForm
         bool take = _ws!.HasTake(_unit!.Id, s.Name);
         if (take && s.InstalledAt != null && File.GetLastWriteTime(_ws.TakePath(_unit.Id, s.Name)) <= s.InstalledAt)
         { col = Color.FromArgb(120, 200, 255); return "✓ Recorded & installed" + (s.IsNew ? " (new)" : ""); }
-        if (take) { col = Theme.Accent; return "🎙 Recorded - not saved to game" + (s.IsNew ? " (new)" : ""); }
+        string ai = s.AiVoice != null ? $"  🎭 {s.AiVoice}" : "";
+        if (take && s.InstalledAt != null && ai.Length > 0 && File.GetLastWriteTime(_ws.TakePath(_unit.Id, s.Name)) <= s.InstalledAt) { col = Color.FromArgb(120, 200, 255); return "✓ Installed" + ai; }
+        if (take) { col = Theme.Accent; return (ai.Length > 0 ? "🎙 Recorded" + ai : "🎙 Recorded - not saved to game") + (s.IsNew ? " (new)" : ""); }
         if (s.IsNew) { col = Theme.Gold; return "✚ New - needs recording"; }
         bool inGame = _game!.SoundExistsInGame(s.Name);
         col = inGame ? Theme.Text : Theme.Red;

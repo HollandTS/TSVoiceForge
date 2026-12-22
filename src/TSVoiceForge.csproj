@@ -6,7 +6,7 @@
     <Nullable>annotations</Nullable>
     <NoWarn>$(NoWarn);WFO1000</NoWarn>
     <AssemblyName>TSVoiceForge</AssemblyName>
-    <Version>1.2.0</Version>
+    <Version>1.5.0</Version>
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <Product>TS Voice Forge</Product>
     <UseWindowsForms>true</UseWindowsForms>

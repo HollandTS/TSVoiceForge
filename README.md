@@ -39,11 +39,22 @@ Get the latest build from **[Releases](../../releases)**:
   field radio and digital walkie-talkie), robot, vocoder, whisper, harmonizer, metal
   resonator, ring mod, distortion, bit crusher, chorus, flanger, vibrato, echo, reverb,
   compressor, gate, denoiser, EQ and volume.
+- **🎭 AI voice**: turns your recording into a completely different voice (RVC voice
+  conversion) through the free [VCClient](https://github.com/w-okada/voice-changer) app running
+  on the same PC. Pick a voice model, set the pitch, and the rest of the chain (radio, clicks,
+  Similar to original) works on the new voice. Runs on CPU or any DirectX 12 GPU.
+  Start VCClient with the **▶ Start VCClient** button in the AI voice panel (VCClient started
+  on its own locks other programs out).
+- **Apply AI voice**: bakes the AI voice into the recordings, so playing and saving no longer
+  need VCClient (your own voice is kept and can be put back).
+- **Use the game's own voices**: use an original sound as a recording, clone a unit's original
+  voices as its own new voice set and put any effect over all of them, copy all voices to
+  another unit, or **copy a unit's voices from another mod / game** in one click.
 - **Similar to original**: reshapes each line to its original game sound (tone/EQ and radio
   band, compression, loudness; pitch and length optional).
 - **Radio click**: a press-to-talk click before and/or after lines (several styles, or copied
   from the original).
-- **Saving**: Westwood IMA ADPCM `.aud`; RA2 `audio.bag/.idx`; export only, loose files, or
+- **Saving**: Westwood IMA ADPCM `.aud` (export-only mode also writes the INI lines to paste); RA2 `audio.bag/.idx`; export only, loose files, or
   straight into a MIX (with backups) with the INIs updated.
 - **Sessions**: save or load everything (lines, scripts, effects, recordings) as one file.
 

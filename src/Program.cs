@@ -12,6 +12,12 @@ static class Program
         if (args.Length > 0 && args[0] == "--selftest")
             return SelfTest(args.Skip(1).ToArray());
 
+        if (args.Length > 1 && args[0] == "--featuretest")
+        {   // never touch the user's real workspace or settings
+            Environment.SetEnvironmentVariable("TSVF_WORKSPACE", Path.Combine(args[1], "workspace"));
+            UI.AppSettings.ReadOnly = true;
+            UI.MainForm.AutoConfirm = true;
+        }
         Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         ApplicationConfiguration.Initialize();
         var form = new UI.MainForm();
@@ -19,6 +25,11 @@ static class Program
         {
             form.ShotDir = args[1];
             form.Shown += (s, e) => form.BeginInvoke(new Action(form.TakeShots));
+        }
+        if (args.Length > 1 && args[0] == "--featuretest")
+        {
+            form.ShotDir = args[1];
+            form.Shown += (s, e) => form.BeginInvoke(new Action(form.FeatureTest));
         }
         Application.Run(form);
         return 0;

@@ -28,6 +28,8 @@ public abstract class Effect
     public abstract string Description { get; }
     public bool Enabled { get; set; } = true;
     public List<Param> Params { get; } = new();
+    /// <summary>Text settings (e.g. the AI voice's model id); saved with the chain.</summary>
+    public Dictionary<string, string> Text { get; } = new();
 
     protected Param Add(string key, string label, double min, double max, double def, string unit = "", int dec = 1)
     {
@@ -780,6 +782,7 @@ public class EffectChain
 
     public static readonly Dictionary<string, Func<Effect>> Catalog = new()
     {
+        ["AI voice (VCClient)"] = () => new AiVoiceEffect(),
         ["Pitch & Formant"] = () => new VoiceShiftEffect(),
         ["Speed (tempo)"] = () => new SpeedEffect(),
         ["Equalizer"] = () => new EqEffect(),
@@ -854,6 +857,8 @@ public class EffectChain
         ["Tactical walkie-talkie"] = ("Tight digital squad radio with a short static burst when the key is released.",
             new[] { new P("Equalizer", ("hp", 150), ("pres", 3)), new P("Compressor", ("thr", -22), ("ratio", 4), ("makeup", 6)),
                     new P("Walkie-talkie / tactical", ("grit", 0.45), ("push", 0.6), ("tail", 0.35)) }),
+        ["AI Voice (VCClient)"] = ("Only the AI voice: your words in a completely different voice (pick the voice on the right; VCClient must be running).",
+            new[] { new P("AI voice (VCClient)") }),
         ["Like the original sound"] = ("Your clean voice, reshaped to match each line's original game sound (tone, band, compression, loudness).",
             new[] { new P("Equalizer", ("hp", 90)), new P("Similar to original") }),
         ["Cyborg"] = ("Deeper synthetic body, metal chest ring and digital edge.",
@@ -920,11 +925,16 @@ public class EffectChain
 
     // ---- persistence
 
-    class Dto { public string Type { get; set; } = ""; public bool Enabled { get; set; } public Dictionary<string, double> Values { get; set; } = new(); }
+    class Dto
+    {
+        public string Type { get; set; } = ""; public bool Enabled { get; set; } public Dictionary<string, double> Values { get; set; } = new();
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] public Dictionary<string, string>? Text { get; set; }
+    }
 
     public string ToJson() => JsonSerializer.Serialize(Effects.Select(e => new Dto
     {
-        Type = e.Type, Enabled = e.Enabled, Values = e.Params.ToDictionary(p => p.Key, p => p.Value)
+        Type = e.Type, Enabled = e.Enabled, Values = e.Params.ToDictionary(p => p.Key, p => p.Value),
+        Text = e.Text.Count > 0 ? new Dictionary<string, string>(e.Text) : null
     }).ToList(), new JsonSerializerOptions { WriteIndented = true });
 
     public static EffectChain FromJson(string json)
@@ -937,6 +947,7 @@ public class EffectChain
             var e = make();
             e.Enabled = d.Enabled;
             foreach (var kv in d.Values) if (e.Params.Any(p => p.Key == kv.Key)) e[kv.Key] = kv.Value;
+            if (d.Text != null) foreach (var kv in d.Text) e.Text[kv.Key] = kv.Value;
             chain.Effects.Add(e);
         }
         return chain;

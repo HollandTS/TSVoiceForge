@@ -102,6 +102,7 @@ public partial class MainForm
     void SetClip(float[] data, int rate, string what, bool keepView = true)
     {
         PushUndo(what);
+        if (_slot?.AiVoice != null && (what == "record" || what == "Use original sound")) ForgetAi(_slot);
         _clip = data; _clipRate = rate;
         _dirty = true;
         wave.SetData(_clip, rate, keepView && wave.Data.Length > 0);
@@ -235,6 +236,7 @@ public partial class MainForm
     EffectChain ChainFor(VoiceSlot? s)
     {
         var c = CloneChain();
+        if (s?.AiVoice != null) foreach (var e in c.Effects.OfType<AiVoiceEffect>()) e.Enabled = false;   // already converted
         if (c.Effects.Any(e => e is IReferenceUser && e.Enabled))
         {
             var o = GetOriginal(s);
@@ -254,6 +256,21 @@ public partial class MainForm
 
     string InDevice => (cbIn.SelectedItem as AudioDevice)?.Id ?? "";
     string OutDevice => (cbOut.SelectedItem as AudioDevice)?.Id ?? "";
+
+    bool _retake;
+    VoiceSlot? _lastRecorded;
+
+    /// <summary>Record the last recorded line again (even if auto-advance already moved on); the old take stays in Takes.</summary>
+    void Retake()
+    {
+        if (_rec.IsRecording || _countdownEnd != null) { ToggleRecord(); return; }
+        var target = _lastRecorded != null && _set?.Slots.Contains(_lastRecorded) == true ? _lastRecorded : _slot;
+        if (target == null) { MessageBox.Show(this, "Pick a line first."); return; }
+        _advanceAt = null;
+        if (target != _slot) SelectSlotInList(target);
+        _retake = true;
+        ToggleRecord();
+    }
 
     void ToggleRecord()
     {
@@ -309,6 +326,7 @@ public partial class MainForm
             return;
         }
         bool clipped = _rec.Clipped;
+        _lastRecorded = _slot;
         // keep the raw take
         if (_ws != null && _unit != null && _slot != null)
         {
@@ -332,13 +350,25 @@ public partial class MainForm
                 notes.Add("trimmed");
             }
         }
+        // level quiet takes (the raw take is kept in Takes), so the waveform and playback are never tiny
+        float pk = DspUtil.Peak(data);
+        if (pk > 1e-4f && pk < 0.5f)
+        {
+            double boost = DspUtil.ToDb(0.89 / pk);
+            DspUtil.Gain(data, boost);
+            notes.Add($"levelled +{boost:0} dB");
+        }
         SetClip(data, rate, "record", keepView: false);
         wave.Fit(); wave.Invalidate();
         FillTakes();
-        double peakDb = DspUtil.ToDb(DspUtil.Peak(data));
+        double peakDb = DspUtil.ToDb(pk);
         lblStatus.Text = $"Take recorded: {data.Length / (double)rate:0.00}s, peak {peakDb:0.0} dB" + (notes.Count > 0 ? $" ({string.Join(", ", notes)})" : "")
                          + (clipped ? "   ⚠ CLIPPED - lower the gain and record again" : peakDb < -20 ? "   (quiet - raise the gain or move closer)" : "");
-        if (chkAdvance.Checked) _advanceAt = DateTime.Now.AddSeconds(1.4);
+        if (chkAdvance.Checked && !_retake) _advanceAt = DateTime.Now.AddSeconds(1.4);
+        if (_retake) lblStatus.Text += "   🔁 Retake done - the previous take is in the Takes list.";
+        _retake = false;
+        if (_set?.AiModelName is { Length: > 0 } ai && _chain.Effects.OfType<AiVoiceEffect>().All(e => !e.Enabled))
+            lblStatus.Text += $"   This unit uses an applied AI voice ({ai}) - press ✨ Apply AI voice → this line to convert the new take.";
         FillUnitListLater();
     }
 
@@ -437,7 +467,8 @@ public partial class MainForm
         if (_player.IsPlaying) { StopPlayback(); return; }
         if (!NeedClip()) return;
         double vol = _slot?.VolumeDb ?? 0;
-        float[] src = WithVolume(_clip, vol);
+        // always the in-game loudness (normalize etc.), with or without FX, so every play button sounds the same
+        float[] src = RenderPreview(_clip, _clipRate, new EffectChain(), vol);
         if (chkFx.Checked && _chain.Effects.Any(e => e.Enabled))
         {
             if (_processed == null || _previewDoneVersion != _previewVersion)
@@ -445,7 +476,9 @@ public partial class MainForm
                 lblStatus.Text = "Processing effects...";
                 var v = _previewVersion;
                 var chain = ChainFor(_slot); var clip = _clip;
-                _processed = await Task.Run(() => RenderPreview(clip, _clipRate, chain, vol));
+                if (chain.Effects.Any(e => e.Enabled && e is AiVoiceEffect)) lblStatus.Text = "AI voice: converting with VCClient...";
+                try { _processed = await Task.Run(() => RenderPreview(clip, _clipRate, chain, vol)); }
+                catch (Exception ex) { lblStatus.Text = RenderError(ex); return; }
                 _previewDoneVersion = v;
                 wave.SetGhost(_processed);
             }
@@ -492,7 +525,9 @@ public partial class MainForm
         if (!NeedClip()) return;
         StopPlayback();
         var chain = ChainFor(_slot); var clip = _clip; int rate0 = _clipRate; double vol = _slot?.VolumeDb ?? 0;
-        var y = await Task.Run(() => RenderPreview(clip, rate0, chain, vol));
+        float[] y;
+        try { y = await Task.Run(() => RenderPreview(clip, rate0, chain, vol)); }
+        catch (Exception ex) { lblStatus.Text = RenderError(ex); return; }
         _player.Play(y, _clipRate, OutDevice, 0, -1, "mine");
         lblStatus.Text = "Playing your line with the unit's FX";
     }
@@ -509,7 +544,8 @@ public partial class MainForm
         lblStatus.Text = $"Rendering {paths.Count} lines...";
         bool norm = chkNormalize.Checked;
         const int rate = 44100;
-        var all = await Task.Run(() =>
+        float[] all;
+        try { all = await Task.Run(() =>
         {
             var list = new List<float>();
             foreach (var j in jobs)
@@ -520,7 +556,8 @@ public partial class MainForm
                 list.AddRange(new float[rate * 4 / 10]);
             }
             return list.ToArray();
-        });
+        }); }
+        catch (Exception ex) { lblStatus.Text = RenderError(ex); return; }
         _player.Play(all, rate, OutDevice, 0, -1, "all");
         lblStatus.Text = $"Playing all {paths.Count} recorded lines of {_unit.Id}";
     }
@@ -540,20 +577,25 @@ public partial class MainForm
     {
         _previewDue = null;
         if (_clip.Length == 0) { wave.SetGhost(null); return; }
-        if (!_chain.Effects.Any(e => e.Enabled)) { _processed = WithVolume(_clip, _slot?.VolumeDb ?? 0); _previewDoneVersion = _previewVersion; wave.SetGhost(null); return; }
+        if (!_chain.Effects.Any(e => e.Enabled)) { _processed = RenderPreview(_clip, _clipRate, new EffectChain(), _slot?.VolumeDb ?? 0); _previewDoneVersion = _previewVersion; wave.SetGhost(null); return; }
         _previewRunning = true;
         int v = _previewVersion;
         var clip = _clip; int rate = _clipRate; var chain = ChainFor(_slot); double vol = _slot?.VolumeDb ?? 0;
+        string? err = null;
+        bool ai = chain.Effects.Any(e => e.Enabled && e is AiVoiceEffect);
+        if (ai) lblStatus.Text = "AI voice: converting with VCClient...";
         Task.Run(() =>
         {
             try { return RenderPreview(clip, rate, chain, vol); }
-            catch { return null; }
+            catch (Exception ex) { err = RenderError(ex); return null; }
         }).ContinueWith(t =>
         {
             BeginInvoke(new Action(() =>
             {
                 _previewRunning = false;
-                if (v != _previewVersion || t.Result == null) return;
+                if (v != _previewVersion) return;
+                if (t.Result == null) { if (err != null) lblStatus.Text = err; return; }
+                if (ai) lblStatus.Text = "AI voice ready. Space plays the line.";
                 _processed = t.Result;
                 _previewDoneVersion = v;
                 wave.SetGhost(chkFx.Checked ? _processed : null);
@@ -914,6 +956,7 @@ public partial class MainForm
             switch (keyData)
             {
                 case Keys.R: ToggleRecord(); return true;
+                case Keys.E: Retake(); return true;
                 case Keys.Space: TogglePlay(); return true;
                 case Keys.I: SetIn(); return true;
                 case Keys.O: SetOut(); return true;
